@@ -1,11 +1,10 @@
 
 以下の銘柄について、URL 一覧を NotebookLM に貼り付けて解析してください。
-（抽出条件：MonthlyPick=Y、3銘柄）
+（抽出条件：MonthlyPick=Y、2銘柄）
 
 対象銘柄一覧（セクター順）：
-1911.T（一般消費財・サービス / 利回り: 4.67% / 株価: 1134.0円）
-2479.T（情報技術 / 利回り: 6.10% / 株価: 213.0円）
-3925.T（情報技術 / 利回り: 5.65% / 株価: 1240.0円）
+1911.T（一般消費財・サービス / 利回り: 4.71% / 株価: 1125.5円）
+2479.T（情報技術 / 利回り: 6.31% / 株価: 206.0円）
 
 参照する URL 一覧：
 https://finance.yahoo.co.jp/quote/1911.T/financials
@@ -15,10 +14,6 @@ https://finance.yahoo.co.jp/quote/1911.T/dividend
 https://finance.yahoo.co.jp/quote/2479.T/financials
 https://finance.yahoo.co.jp/quote/2479.T/profile
 https://finance.yahoo.co.jp/quote/2479.T/dividend
-
-https://finance.yahoo.co.jp/quote/3925.T/financials
-https://finance.yahoo.co.jp/quote/3925.T/profile
-https://finance.yahoo.co.jp/quote/3925.T/dividend
 
 
 NotebookLM に問い合わせるプロンプト：
