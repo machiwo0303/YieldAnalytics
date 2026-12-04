@@ -1,18 +1,40 @@
 name: Run JPX Screening Fetch
 
 on:
-  workflow_dispatch:  
+  workflow_dispatch:
   schedule:
-    - cron: "10 21 * * 5"   # 毎週土曜 06:10 JST（金曜 21:10 UTC）
+    - cron: "17 21 * * 5"   # 毎週土曜 06:17 JST（金曜 21:17 UTC）に起動。最終金曜の週だけ本処理を実行
 
 concurrency:
   group: yieldanalytics-pipeline
   cancel-in-progress: false
-  
-jobs:
-  run-fetch:
-    runs-on: ubuntu-latest
 
+jobs:
+  check-last-friday:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.judge.outputs.run }}
+    steps:
+      - name: Is this the last Friday of the month (JST)?
+        id: judge
+        run: |
+          today=$(TZ=Asia/Tokyo date +%F)
+          dow=$(TZ=Asia/Tokyo date +%u)            # 1=月 … 5=金 6=土 7=日
+          back=$(( (dow - 5 + 7) % 7 ))
+          friday=$(date -d "$today - $back days" +%F)   # JSTでの直近の金曜日
+          this_m=$(date -d "$friday" +%m)
+          next_m=$(date -d "$friday + 7 days" +%m)
+          if [ "$this_m" != "$next_m" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "friday=$friday this_m=$this_m next_m=$next_m"
+
+  run-fetch:
+    needs: check-last-friday
+    if: ${{ github.event_name == 'workflow_dispatch' || needs.check-last-friday.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
