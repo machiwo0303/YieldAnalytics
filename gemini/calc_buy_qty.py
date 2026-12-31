@@ -319,6 +319,12 @@ def main() -> None:
 
     out = Path(args.judge_json).parent / f"purchase_plan_{ym}.md"
     out.write_text("\n".join(parts), encoding="utf-8")
+    # 買い対象の機械可読版（update_mykabu.py が読む）。Excel書き出し用表と同じ内容
+    buy_rows = [r for frame in ("高配当枠", "特別枠") for r in buckets[frame] if r["qty"] > 0]
+    pd.DataFrame({"証券コード": [r["code"] for r in buy_rows],
+                  "買い足し数量": [int(r["qty"]) for r in buy_rows],
+                  "日付": [tomorrow] * len(buy_rows)}
+                 ).to_csv(out.with_suffix(".csv"), index=False, encoding="utf-8-sig")
     print(f"保存しました: {out}")
     print(f"高配当枠 {fmt(sub1)}円 / 特別枠 {fmt(sub2)}円 / 合計 {fmt(sub1 + sub2)}円")
 

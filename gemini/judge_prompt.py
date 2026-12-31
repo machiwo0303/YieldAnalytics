@@ -97,7 +97,7 @@ def build_prompt(symbol: str, sector: str, price: float, tool_yield: Optional[fl
 - 数字は、URLの内容に書かれているものだけを使う。書かれていない項目はnullにする（推測や記憶で補わない）。
 - URLの内容を読めなかった場合は、そのURLをunreadable_pagesに入れる。
 - 配当は「普通配当」で扱う。記念配当・特別配当を含む年は、除いた金額をprevious_ordinary_dividend_yenに入れ、含む金額と除いた目安をprevious_dividend_noteに書く。普通配当が不明な場合は、previous_ordinary_dividend_yenをnullにして、その旨をnoteに書く。
-- 年間配当が前後の期より極端に大きい年（例: 他の年の2倍以上。四半期の配当が後半だけ急に増えている場合など）は、特別配当・記念配当を含む可能性が高い。ページに内訳が書かれていない場合は、自分で普通配当を推測せず、previous_ordinary_dividend_yenをnullにして、previous_dividend_noteに「特別配当の可能性」と数字を書く。
+- 年間配当が前期だけ突出している場合（例: 前期が前々期の2倍以上で、予想は元の水準に戻っている。四半期の配当が後半だけ急に増えている場合など）は、特別配当・記念配当を含む可能性がある。ページに内訳が書かれていない場合は、自分で普通配当を推測せず、previous_ordinary_dividend_yenにはページの前期の年間配当をそのまま入れ、previous_dividend_noteに「特別配当の可能性」と根拠の数字を書く（こちらで確認する）。毎年少しずつ増えている（例: 5円→10円→13円）のは増配であり、特別配当ではない。この場合はnoteに書かない。
 - 株式分割・併合があった場合は、前期実績・配当予想・配当推移のすべてを、現在の株式数に合わせた（分割調整後の）値にそろえる。ページの数字が調整済みか分からない場合は、split_noteにその旨を書き、自分で換算しない。
 - 最新の年間配当予想が「未定」「非開示」の場合は、latest_dividend_forecast_yenをnull、forecast_statusに「未定」または「非開示」を入れる。その場合は、過去3〜5期の配当推移、配当性向、手元資金、直近の利益から、配当を維持できる見込みがあるかをdividend_sustainableで判断する。予想が出ている場合、dividend_sustainableはnull。
 - 利回りは計算しなくてよい（こちらで計算する）。

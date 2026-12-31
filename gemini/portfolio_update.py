@@ -161,6 +161,12 @@ def build_portfolio(mykabu_csv: str, today: Optional[pd.Timestamp] = None,
     lots: List[Dict[str, Any]] = []
     warnings: List[str] = []
 
+    # 購入日が今日より後の行は、まだ約定していないので含めない（購入予定を mykabu.csv に先に書く運用のため）
+    pending = df_pos[df_pos["purchase_date"] > today]
+    for _, r in pending.iterrows():
+        warnings.append(f"{r['code']}: 購入日 {r['purchase_date']:%Y/%m/%d} は今日より後のため、まだ約定前として含めていません")
+    df_pos = df_pos[df_pos["purchase_date"] <= today]
+
     codes = list(df_pos["code"].drop_duplicates())
     for n, code in enumerate(codes, 1):
         g = df_pos[df_pos["code"] == code]

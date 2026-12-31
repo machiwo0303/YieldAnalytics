@@ -6,7 +6,7 @@ test_calc_buy_qty.py  底上げ方式の受入テスト（pytest不要）
 import paths  # noqa: F401  （ルートへの移動と sys.path の準備）
 import json
 import math
-import signal
+import threading
 import subprocess
 import sys
 import tempfile
@@ -80,18 +80,32 @@ def test_tie_break_by_code_string():
     assert q == {"417A": 0, "2000": 1}
 
 
-def test_bad_price_does_not_hang():
-    def handler(*_):
-        raise TimeoutError("無限ループ")
-    signal.signal(signal.SIGALRM, handler)
-    for p in (0.0, -5.0, float("nan"), float("inf")):
-        signal.alarm(2)
+def _run_with_timeout(fn, seconds=2.0):
+    """fn を別スレッドで実行し、時間内に終わらなければ「無限ループ」とみなす（SIGALRM は Windows に無いので使わない）。"""
+    box = {}
+
+    def target():
         try:
-            q, spent, reasons = allocate_high_div([Item("z", p, 1, "A", False), Item("w", 500, 0, "A", False)], 10_000)
-            assert q["z"] == 0 and reasons["z"] == "株価不明" and q["w"] > 0
-            assert special_qty(Item("s", p, 0, "A", False, special=True)) == 0
-        finally:
-            signal.alarm(0)
+            box["result"] = fn()
+        except BaseException as e:  # noqa
+            box["error"] = e
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise TimeoutError("無限ループ（時間内に終わらなかった）")
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
+def test_bad_price_does_not_hang():
+    for p in (0.0, -5.0, float("nan"), float("inf")):
+        q, spent, reasons = _run_with_timeout(
+            lambda: allocate_high_div([Item("z", p, 1, "A", False), Item("w", 500, 0, "A", False)], 10_000))
+        assert q["z"] == 0 and reasons["z"] == "株価不明" and q["w"] > 0
+        assert _run_with_timeout(lambda: special_qty(Item("s", p, 0, "A", False, special=True))) == 0
 
 
 def test_end_to_end_markdown():
