@@ -31,7 +31,7 @@ def get_purchase_price(ticker, purchase_date):
     df = ticker.history(start=dt, end=dt + timedelta(days=1))
     if len(df) == 0:
         return None
-    return df["Close"].iloc[0]
+    return df["Open"].iloc[0]
 
 
 
