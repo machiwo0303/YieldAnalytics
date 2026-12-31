@@ -1,0 +1,4 @@
+pandas
+yfinance
+pydantic>=2
+google-genai>=2.0
