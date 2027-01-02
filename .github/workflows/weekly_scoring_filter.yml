@@ -26,20 +26,24 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run scoring engine
+        id: score
         run: |
           cp output/output_financial_dividend_merged.csv .
           python jpx_scoring_engine.py 
 
       - name: Run yield filter
+        id: filter
         run: |
           python jpx_yield_filter.py 75 0.25
           
       - name: Run make prompt
+        id: prompt
         run: |
           echo "No data." > prompt_output.txt
           python makeprompt.py yield_filtered_output.csv
 
       - name: Commit weekly filtered result
+        id: publish
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
@@ -51,3 +55,20 @@ jobs:
           git add output/weekly_prompt_output.txt
           git commit -m "Weekly scoring/filter update (auto)" || echo "No changes"
           git push
+
+      - name: Summarize pipeline result
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          SCORE_OUTCOME: ${{ steps.score.outcome }}
+          FILTER_OUTCOME: ${{ steps.filter.outcome }}
+          PROMPT_OUTCOME: ${{ steps.prompt.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          if [ -f utils/pipeline_summary.py ]; then
+            python utils/pipeline_summary.py weekly
+          else
+            echo "## パイプライン実行結果: 週次スコアリング・フィルター" >> "$GITHUB_STEP_SUMMARY"
+            echo "- ワークフロー結果: **${JOB_STATUS}**" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Pipeline quality check::Checkout failed; summary script is unavailable."
+          fi

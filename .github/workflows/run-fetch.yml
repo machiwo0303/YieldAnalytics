@@ -31,6 +31,27 @@ jobs:
           fi
           echo "friday=$friday this_m=$this_m next_m=$next_m"
 
+      - name: Summarize fetch schedule decision
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          FETCH_SCHEDULED: ${{ steps.judge.outputs.run }}
+        run: |
+          {
+            echo "## JPXデータ取得の実行判定"
+            echo "- 判定ジョブ結果: **${JOB_STATUS}**"
+            if [ "${JOB_STATUS}" = "success" ] && [ "${FETCH_SCHEDULED}" = "true" ]; then
+              echo "- 今回: データ取得を実行します。"
+            elif [ "${JOB_STATUS}" = "success" ]; then
+              echo "- 今回: 月末週ではないため、データ取得をスキップします。"
+            else
+              echo "- 今回: 実行判定に失敗しました。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${JOB_STATUS}" != "success" ]; then
+            echo "::warning title=Pipeline quality check::JPX fetch schedule decision failed."
+          fi
+
   run-fetch:
     needs: check-last-friday
     if: ${{ github.event_name == 'workflow_dispatch' || needs.check-last-friday.outputs.run == 'true' }}
@@ -49,10 +70,12 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run jpx_screening_fetch.py
+        id: fetch
         run: |
           python jpx_screening_fetch.py input/jpx_all.csv
 
       - name: Commit latest CSV
+        id: publish
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
@@ -60,3 +83,18 @@ jobs:
           git add output/output_financial_dividend_merged.csv
           git commit -m "Update fetch output (auto)" || echo "No changes"
           git push
+
+      - name: Summarize pipeline result
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          FETCH_OUTCOME: ${{ steps.fetch.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          if [ -f utils/pipeline_summary.py ]; then
+            python utils/pipeline_summary.py fetch
+          else
+            echo "## パイプライン実行結果: JPXデータ取得" >> "$GITHUB_STEP_SUMMARY"
+            echo "- ワークフロー結果: **${JOB_STATUS}**" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Pipeline quality check::Checkout failed; summary script is unavailable."
+          fi

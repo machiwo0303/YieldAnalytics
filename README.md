@@ -1,7 +1,7 @@
 # 📘 YieldAnalytics — 日本株 累進配当 × 財務 × 収益性 スクリーニングシステム
 
-YieldAnalytics は、JPX 全上場銘柄（約3,700銘柄）から **「累進的に配当を出し続けている優良な高配当株」だけを ウォッチリスト（約100件）に絞り込み、その中から「今月買うべき銘柄」を10件選ぶ** 分析ツールです。
-選んだ銘柄は、NotebookLM で深掘り分析するためのプロンプトまで自動生成します。
+YieldAnalytics は、JPX 全上場銘柄（約3,700銘柄）から **「累進的に配当を出し続けている優良な高配当株」だけを ウォッチリスト（約100件）に絞り込み、その中から「今月買うべき銘柄」を選ぶ** 分析ツールです。
+週次スクリーニング結果から NotebookLM 用プロンプトを生成する経路に加えて、Gemini API を使うローカル月次購入判定の経路があります。AIの結果は判断材料であり、最終的な購入判断は利用者が行います。
 
 データ取得には [yfinance](https://github.com/ranaroussi/yfinance) を使用し、GitHub Actions で定期実行されます。
 
@@ -37,6 +37,8 @@ input/jpx_all.csv
 ④ makeprompt.py            … NotebookLM 用プロンプト生成（週次）
          prompt_output.txt
 ```
+
+週次フローとは別に、月次購入判定は `run_monthly.sh` から実行します。週次の `output/weekly_filtered_output.csv` をローカルへ取り込み、保有データ更新、Gemini 判定、Python による購入量計算を行います。
 
 ### 絞り込みの目安（2026年10月時点）
 
@@ -254,12 +256,86 @@ python makeprompt.py yield_filtered_output.csv 5      # 件数を指定すると
    - 銘柄一覧（セクター・利回り・株価）と参照 URL
    - 除外判断の基準（成長性・減配・低利回り）
    - 銘柄ごとの分析項目（景気敏感、財務健全性、事業の強み・弱み、増配力、累進配当、政策との相性、グローバル展開、10年以上保有の適性、総合評価 A〜C）
-   - 評価ランク別の買い足し上限額：A 10万円、B 6万円、C 2万円（それぞれ許容値あり）に応じた買い足し数量の調整指示
+   - 評価ランク別の買い足し上限額：A 20万円、B 10万円、C 2万円（それぞれ許容値あり）に応じた買い足し数量の調整指示
    - Excel 貼り付け用の「証券コード｜買い足し数量｜日付」表の出力指示
 
 > 買い足し数量の計算には、手元の保有状況ファイル（`portfolio_result_all.csv`）を NotebookLM に別途読み込ませる前提です。このファイルはリポジトリには含まれません。
 
 ---
+
+# 🤖 月次の購入判定（Gemini API）
+
+NotebookLM 用プロンプト生成とは独立して、Gemini API を使った購入判定と購入プラン作成をローカルで実行できます。Gemini は情報抽出と定性的な分析を行い、利回り・減配判定、枠の分類、購入量の計算は Python が担います。AI出力だけで自動発注はしません。
+
+## 役割分担
+
+| 処理 | 担当 |
+|---|---|
+| Yahoo!ファイナンスの財務・プロフィール・配当ページ（3ページ）の情報抽出、成長性などの定性的な分析 | Gemini（銘柄ごとに1回。結果は銘柄単位でキャッシュ） |
+| 前期普通配当と現在株価からの利回り計算、減配判定、`高配当枠`／`特別枠`／`除外`／`要確認` の分類 | Python |
+| 購入数量・予算・保有額上限の計算、条件付き通過銘柄の評価上限 | Python |
+| 最終的な購入判断・発注 | 利用者 |
+
+「減配だが通過」「配当未定だが通過」の銘柄は、Python 側でも評価を C に固定します。前期配当が特別配当・記念配当を含む可能性がある場合は、減配と決めつけず `要確認` に回します。
+
+## 購入量の計算
+
+`buy_config.py` の既定値は `PURCHASE_MODE="balance"`（底上げ方式）です。`--mode fixed` または設定値を `"fixed"` にすると、従来方式に切り替わります。
+
+- 高配当枠は `BUDGET_HIGH_DIV=100,000` 円の月予算内で、買い足し後の保有評価額が最も低い銘柄に1株ずつ配ります。同額の場合は証券コード順です。上限・残予算を超える株は買わず、予算を無理に使い切りません。
+- 評価額の上限は A 20万円、B 10万円、C 2万円で、上限許容率は 5% です。条件付き通過銘柄は C 扱いです。
+- 特別枠は高配当枠の予算外です。現在の設定では購入額は基本額の1.1倍（11,000円）まで、買い足し後の保有額は特別枠上限20,000円の許容分を含めて21,000円までです。
+- 株価が0または欠損の場合は0株とし、備考に「株価不明」と記録します。
+
+## 実行方法
+
+ルートで実行します（Bash が必要です）。
+
+```bash
+pip install -r gemini/requirements.txt
+bash run_monthly.sh
+bash run_monthly.sh --date 2027/01/04      # 約定日を指定
+bash run_monthly.sh --limit 3 --no-mykabu  # 先頭3銘柄だけ試す。mykabu.csv は更新しない
+bash run_monthly.sh --force                # 今回の判定対象をキャッシュを使わず再判定
+bash run_portfolio_monthly.sh 202612       # 指定月の保有結果CSVを別途作成
+```
+
+`run_monthly.sh` はテスト、週次CSVの取り込み、保有データ更新、Gemini 判定、購入プラン作成を順に行い、通常実行では購入予定を `mykabu.csv` に追記します。`--limit` を指定した試し実行では `mykabu.csv` は更新されません。
+
+`--redo 2479` による銘柄指定の再判定は、現行の `run_monthly.sh`／`gemini/judge_buy.py` では未対応です。キャッシュを無視して今回の判定対象全体を再判定する場合は `--force` を使います。
+
+`run_portfolio_monthly.sh` は `run_monthly.sh` からは呼び出されない独立コマンドです。出力先は `local/data/monthly/portfolio_result_YYYYMM.csv` です。
+
+主な出力は `gemini/output/judge/` 配下の判定 JSON・一覧 CSV・購入プラン Markdown/CSV です。銘柄単位の Gemini 判定キャッシュも同じく `gemini/output/` 配下に保存されます。
+
+## APIキーと個人データ
+
+- APIキーはコードや Git に置きません。推奨保存先は `local/secrets/gemini_api_key.txt` です。環境変数 `GEMINI_API_KEY`、`--key-file`／`GEMINI_KEY_FILE` も使えます。
+- キーのファイルがリポジトリ内にあり、`.gitignore` で無視されていない場合は、スクリプトが利用を停止します。
+- `mykabu.csv`、ポートフォリオCSV、購入プランなどの個人データは `local/` または `gemini/output/` に置き、公開しません。`mykabu.csv` 更新前には `local/data/backup/mykabu_YYYYMMDD.csv` にバックアップします。
+- Gemini 用依存パッケージはルートの `requirements.txt` と分け、`gemini/requirements.txt` で管理します。
+
+## ローカルテストと確認状況
+
+月次処理は次のテストを実行してから開始します。個別に実行する場合:
+
+```bash
+python gemini/test_calc_buy_qty.py
+python gemini/test_update_mykabu.py
+```
+
+購入量テストでは予算・上限、特別枠、条件付き通過、株価不明時の停止などを確認します。保有データ更新テストでは CRLF と日付表記、同日再実行時の置換、約定日前ロットの除外、バックアップなどを確認します。
+
+実データでは7〜8銘柄で動作確認済みです。NotebookLM と Gemini の枠分類は10銘柄で一致し、評価は7銘柄中5銘柄で一致しました。評価が A/B 間で揺れる銘柄がありましたが、確認時点の予算では購入量に影響しませんでした。これは確認時点の結果であり、将来の判定一致を保証するものではありません。
+
+## 今後の対応・注意点
+
+- `makeprompt.py` の底上げ方式対応は別作業として進行中です。この月次 Gemini 経路の設定・購入量計算とは別に扱います。
+- `gemini/requirements.txt` の push と、追跡中の `utils/__pycache__` の解除は別途対応が必要です。
+- 保有銘柄の売却判断（`holdings_review`）は未確定で、しきい値は仮です。Gemini は判断材料の提示に限ります。
+- Gemini 評価の揺れを抑える出力固定は未検証です。
+- 銘柄コード `7814` は特別配当の疑いがあり、通常配当の確認待ちです。
+- グロース株向けのカスタマイズは、友人による動作確認後に検討します。
 
 # ⚙️ GitHub Actions
 
@@ -271,6 +347,8 @@ python makeprompt.py yield_filtered_output.csv 5      # 件数を指定すると
 どちらも手動実行（`workflow_dispatch`）ができます。スケジュール実行は、GitHub 側の混雑で遅れることがあります。月曜の終値を確実に使いたいときは、大引け（15:30）の後に `weekly_scoring_filter.yml` を手動実行してください。
 
 2つのワークフローは同じ実行グループ（`concurrency`）に入れてあり、同時には動きません。先に動いているほうが終わるまで、あとから来たほうは待ちます。
+
+各ワークフローの最後に、GitHub Actions の実行ページへ結果サマリーを出力します。JPXデータ取得は月末週の実行判定も報告し、処理ステップの成否、成果物CSVの列・行数・銘柄数、今月の買い候補数を確認します。処理失敗や空・不正な成果物があれば警告を表示します。買い候補が0件で `No data.` が出力される場合は、正常なケースとして報告します。このチェックは成果物を変更せず、ソース修正やPR作成も行いません。
 
 **週次ジョブの流れ（`weekly_scoring_filter.yml`）**
 
@@ -323,7 +401,23 @@ python makeprompt.py yield_filtered_output.csv 5      # 件数を指定すると
 ├── jpx_scoring_engine.py         # ② スコアリング
 ├── jpx_yield_filter.py           # ③ ウォッチリスト・今月の買い時
 ├── makeprompt.py                 # ④ プロンプト生成
-├── utils/sector_map.py           # セクター日本語化
+├── buy_config.py                 # 購入額・上限・判定設定
+├── run_monthly.sh                # 月次のGemini購入判定
+├── run_portfolio_monthly.sh      # 月次の保有結果CSV作成（独立コマンド）
+├── utils/
+│   ├── sector_map.py             # セクター日本語化
+│   └── pipeline_summary.py       # Actions実行結果の要約・警告
+├── tests/test_pipeline_summary.py # 要約・警告のオフラインテスト
+├── gemini/
+│   ├── judge_buy.py              # Gemini判定
+│   ├── calc_buy_qty.py           # Python購入量計算
+│   ├── portfolio_update.py       # 保有データ更新
+│   ├── update_mykabu.py          # 購入予定のmykabu.csv反映
+│   ├── test_calc_buy_qty.py      # 購入量テスト
+│   ├── test_update_mykabu.py     # 保有データ更新テスト
+│   └── requirements.txt          # Gemini用依存関係
+├── portfolio/
+│   └── jpx_portfolio_monthly.py  # 月次の保有結果CSV作成
 ├── input/
 │   ├── jpx_all.csv               # JPX 全銘柄コード
 │   └── topix_core30.csv          # テスト用（TOPIX Core30）
@@ -337,6 +431,12 @@ python makeprompt.py yield_filtered_output.csv 5      # 件数を指定すると
 │   └── weekly_scoring_filter.yml      # 週次：スコアリング〜プロンプト生成
 ├── old/                          # 初期の仕様メモ・試作
 └── requirements.txt
+```
+
+要約スクリプトのローカルテストは、リポジトリのルートで次のコマンドを実行します（ネット接続不要）。
+
+```bash
+python -m unittest tests.test_pipeline_summary
 ```
 
 ---
