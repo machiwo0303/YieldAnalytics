@@ -1,14 +1,12 @@
 import pandas as pd
 import sys
 
-# ===== 購入額の設定（サンプル値です。ご自身の資金に合わせて変更してください）=====
-BASE_AMOUNT = 10000                                   # 基本額（円）
-MAX_RATIO = 1.1                                       # 許容上限（基本額の1.1倍まで）
-SIGNAL_MULTIPLIER = {"☆": 2.0, "◎": 1.5, "〇": 1.0}   # 買いシグナル別の倍率
-RATING_CAP = {"A": 200000, "B": 100000, "C": 20000}   # 評価別：買い足し後の評価額の上限（円）
-SPECIAL_CAP = 20000                                   # 特別枠：評価に関わらず、買い足し後の評価額の上限（円）
-CAP_ALLOW_RATIO = 1.05                                # 上限の許容幅（上限の1.05倍まで）
-# ===========================================================================
+# 購入額・上限・購入量の決め方の設定は buy_config.py にまとめてあります（gemini/calc_buy_qty.py と共通）
+from buy_config import (
+    BASE_AMOUNT, MAX_RATIO, SIGNAL_MULTIPLIER,
+    RATING_CAP, SPECIAL_CAP, CAP_ALLOW_RATIO,
+    PURCHASE_MODE, BUDGET_HIGH_DIV,
+)
 
 def generate_prompt(csv_file, target_count=None, output_file="prompt_output.txt"):
     df = pd.read_csv(csv_file)
@@ -44,19 +42,25 @@ def generate_prompt(csv_file, target_count=None, output_file="prompt_output.txt"
         )
     urls_text = "\n".join(url_list)
 
-    # 会社情報（セクター・利回り・買いシグナル・割安度・基本額付き）
+    # 会社情報（セクター・利回り・買いシグナル・割安度・購入目安額付き）
     company_list = []
+    base_lines = []   # STEP3 に埋め込む「銘柄別の購入目安額」
+    if PURCHASE_MODE not in ("balance", "fixed"):
+        raise ValueError('buy_config.PURCHASE_MODE は "balance" か "fixed" を指定してください')
     for _, row in df_selected.iterrows():
         signal = row.get("BuySignal", "")
         base = int(round(BASE_AMOUNT * SIGNAL_MULTIPLIER.get(signal, 1.0)))
         base_max = int(round(base * MAX_RATIO))
         valuation = row.get("Valuation")
         valuation_text = f"{valuation:.2f}" if pd.notna(valuation) else "不明"
+        base_part = f" / 購入目安額: {base:,}円（最大{base_max:,}円）" if PURCHASE_MODE == "fixed" else ""
         company_list.append(
             f"{row['Symbol']}（{row['SectorJP']} / 利回り(ツール算出・記念配当を含む場合あり): {row['DividendYield']:.2%}"
             f" / 株価: {row['CurrentPrice']}円 / 買いシグナル: {signal} / 割安度: {valuation_text}"
-            f" / 基本額: {base:,}円（最大{base_max:,}円））"
+            f"{base_part}）"
         )
+        base_lines.append(f"・{row['Symbol']}：買いシグナル {signal} → 購入目安額 {base:,}円（最大{base_max:,}円）")
+    base_text = "\n".join(base_lines)
     companies_text = "\n".join(company_list)
 
     # STEP3 の文面（設定ブロックの値から自動で作る）
@@ -66,6 +70,67 @@ def generate_prompt(csv_file, target_count=None, output_file="prompt_output.txt"
     )
     special_cap_text = f"{SPECIAL_CAP:,}円以内（{int(round(SPECIAL_CAP * CAP_ALLOW_RATIO)):,}円までは許容）"
     default_base_text = f"{BASE_AMOUNT:,}円（最大{int(round(BASE_AMOUNT * MAX_RATIO)):,}円）"
+    example_rank, example_cap = next(iter(RATING_CAP.items()))
+    example_price = 1000
+    example_qty = int(round(BASE_AMOUNT * MAX_RATIO)) // example_price
+    example_text = (
+        f"例：購入目安額が{default_base_text}、現在評価額が0円、評価{example_rank}（上限{example_cap:,}円）、株価が{example_price:,}円の場合は、"
+        f"買い足し数量は{example_qty}株（{example_qty * example_price:,}円）。評価{example_rank}の上限{example_cap:,}円まで買い足すのではない"
+    )
+
+    # STEP3 の文面（buy_config.PURCHASE_MODE で切り替える）
+    budget_text = f"{BUDGET_HIGH_DIV:,}"
+    step3_fixed = f"""【STEP3：買い足し数量の試算】
+portfolio_result_all.csv の現在所有の評価額（＝現在株価 × 現在保有株数）に対して、以下の手順で買い足し数量を計算してください。
+
+＜各銘柄の購入目安額（買いシグナル別）＞
+これが、今回1回で買い足す金額です。
+{base_text}
+※特別枠、および「減配だが通過」「配当未定だが通過」とした銘柄は、上記に関わらず購入目安額を{default_base_text}とする
+
+＜評価ランク別の上限（買い足し後の評価額の天井）＞
+{cap_lines}
+※特別枠は、評価に関わらず上限{special_cap_text}とする
+※上限は「超えてはいけない天井」であり、買い足す金額の目標ではありません。上限まで買い足してはいけません
+
+＜計算手順＞
+1. 購入目安額（最大額）を現在株価で割り、小数点を切り捨てて、買い足し数量の候補を出す
+2. 「現在評価額 ＋ 買い足し数量 × 現在株価」が、評価ランク別の上限（許容値含む）を超える場合は、超えない最大の数量まで減らす
+3. 売却は不要のため、現在評価額がすでに上限を超えている場合は、買い足し数量を0とし、マイナス調整は行わない
+{example_text}
+※出力する前に、各銘柄の「追加購入額（買い足し数量 × 現在株価）」が、その銘柄の購入目安額（最大額）を超えていないことを確認してください"""
+    step3_balance = f"""【STEP3：買い足し数量の試算（予算の範囲で、評価額の少ない銘柄から底上げする）】
+portfolio_result_all.csv の現在所有の評価額（＝現在株価 × 現在保有株数）をもとに、高配当枠の買い足し数量を、次の手順で決めてください。特別枠は、この予算とは別枠です（後述）。
+
+＜予算＞
+高配当枠の今回の予算は{budget_text}円です。買い足し数量 × 現在株価 の合計が、この金額を超えてはいけません。
+
+＜評価ランク別の上限（買い足し後の評価額の天井）＞
+{cap_lines}
+※「減配だが通過」「配当未定だが通過」とした銘柄は、買い足し額を{default_base_text}までとする（買い足し後の評価額の上限は、評価Cの上限と、現在評価額＋この買い足し額の最大額のうち、小さいほう）
+※上限は「超えてはいけない天井」であり、買い足す金額の目標ではありません
+
+＜計算手順＞
+1. 高配当枠で買い対象とした銘柄ごとに、「現在株価」「現在評価額（保有なしは0円）」「上限（許容値込み）」を一覧表にする。上限までに1株も買えない銘柄は、買い足し数量を0とし、以降の計算から外す
+2. 現在評価額の少ない順に並べる（保有なしの銘柄が最優先）
+3. 「揃える水準」を決める。評価額が最も少ない銘柄から始めて、次に少ない銘柄の評価額に追いつくまで引き上げるのに必要な金額を計算する。残りの予算で足りるなら引き上げて、次の銘柄を仲間に加え、仲間全員を次の水準まで引き上げる、を繰り返す。足りなくなったら、残りの予算を、そのとき引き上げ中の銘柄に均等に配って終了する。途中で上限に達した銘柄は、そこで止めて（それ以上買わず）、残りの銘柄で続ける
+4. 各銘柄の買い足し数量 ＝ （揃えた後の目標評価額 − 現在評価額）÷ 現在株価 の小数点切り捨て
+5. 端数の調整：予算が余っていれば、買い足し後の評価額が少ない銘柄から順に、1株ずつ追加する（予算と上限を超えない範囲で。1株が買えない銘柄は飛ばす）
+6. 売却は不要のため、現在評価額がすでに上限を超えている場合は、買い足し数量を0とし、マイナス調整は行わない
+
+例（数字は説明用）：予算60,000円、株価はいずれも1,000円、現在評価額がA＝0円、B＝10,000円、C＝20,000円の場合。Aを10,000円まで引き上げる（10,000円、残り50,000円）→ AとBを20,000円まで引き上げる（20,000円、残り30,000円）→ AとBとCを30,000円まで引き上げる（30,000円、残り0円）。結果は、Aが30株、Bが20株、Cが10株（合計60,000円）。
+
+＜検算（出力前に必ず確認）＞
+・買い足し数量 × 現在株価 の合計が、予算以内であること
+・どの銘柄も、買い足し後の評価額が上限（許容値込み）以内であること
+・現在評価額の少ない銘柄ほど、買い足し額が多くなっていること（上限で止まった銘柄を除く）
+
+＜特別枠＞
+特別枠は予算に含めず、購入目安額を{default_base_text}とし、買い足し後の評価額は評価に関わらず上限{special_cap_text}とする
+
+＜出力の追加＞
+高配当枠の「(3) 小計」の下に、「予算：{budget_text}円／使用額：○○円／残額：○○円」を1行で記載する"""
+    step3_text = step3_balance if PURCHASE_MODE == "balance" else step3_fixed
 
     # NotebookLM に渡すプロンプト
     prompt = f"""
@@ -120,13 +185,7 @@ NotebookLM に問い合わせるプロンプト：
 ・総合評価（A〜C）：
 　※A＝長期投資に非常に適する、C＝長期投資にギリギリ適する
 
-【STEP3：買い足し数量の試算】
-portfolio_result_all.csv の現在所有の評価額（＝現在株価 × 現在保有株数）に対して、まず各銘柄について、対象銘柄一覧に書かれた「基本額」分の買い足し（「最大」の金額までは許容）を基本としつつ、以下の評価ランク別の上限額になるように買い足し数量を調整してください。
-{cap_lines}
-※買い足し数量（株数）は、各銘柄の「基本額（最大額）」と「買い足し後評価額の上限（許容値含む）」のどちらも超えない最大の整数（小数点切り捨て）としてください。
-※売却は不要のため、現在評価額がすでに上限を超えている場合は買い足し数量を0とし、マイナス調整は行わない
-※特別枠は、基本額に関わらず「追加購入{default_base_text}」とし、買い足し後の評価額は評価に関わらず上限{special_cap_text}とする
-※「減配だが通過」「配当未定だが通過」とした銘柄は、基本額に関わらず「追加購入{default_base_text}」とする
+{step3_text}
 
 【STEP4：出力形式（枠ごとに別々の表で出力）】
 以下を「高配当枠」「特別枠」それぞれ別の見出し・別の表で出力してください。2つの枠の銘柄を同じ表に混ぜないでください。
